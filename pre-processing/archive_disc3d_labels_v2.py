@@ -71,52 +71,74 @@ def parse_folder_name_for_uid_species(folder_name):
     return None, None
 
 def extract_metadata_from_pdf(pdf_path):
-    """Extracts datetime and scan parameters from ScanInformation.pdf"""
+    """
+    Extracts metadata from the PDF.
+    Uses the logic provided by the user.
+    """
     metadata = {}
     try:
         reader = PdfReader(pdf_path)
         text = "\n".join([p.extract_text() for p in reader.pages if p.extract_text()])
 
-        # Time and Date
-        # Example text: "Date: Mon Nov 02 2026" or "Date: 02 Nov 2026"
-        # The previous script assumed "Mon Nov 02 2026". Let's make it flexible.
-        # Let's try to find standard dates.
-        dt_match = re.search(r"Date:\s+(\w+)\s+(\w+)\s+(\d+)\s+(\d+)", text)
+        # --- Date/Time Parsing ---
+        date_match = re.search(r"Date:\s+\w+\s+(\w+)\s+(\d+)\s+(\d+)", text)
         time_match = re.search(r"Start Time:\s+(\d{2}):(\d{2}):(\d{2})", text)
 
-        if dt_match and time_match:
-            day = dt_match.group(3).zfill(2)
-            month_name = dt_match.group(2)
-            year = dt_match.group(4)
+        if date_match and time_match:
+            month_str, day, year = date_match.groups()
             hour, minute, second = time_match.groups()
-
             month_map = {'Jan': '01', 'Feb': '02', 'Mar': '03', 'Apr': '04',
                          'May': '05', 'Jun': '06', 'Jul': '07', 'Aug': '08',
-                         'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12',
-                         'JAN': '01', 'FEB': '02', 'MAR': '03', 'APR': '04',
-                         'MAY': '05', 'JUN': '06', 'JUL': '07', 'AUG': '08',
-                         'SEP': '09', 'OCT': '10', 'NOV': '11', 'DEC': '12'}
+                         'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12'}
+            month = month_map.get(month_str[:3].title(), '01')
+            metadata["datetime"] = f"{year}{month}{day.zfill(2)}T{hour}{minute}{second}"
+        else:
+            metadata["datetime"] = "Unknown_Date"
 
-            month_num = month_map.get(month_name.title(), '01')
-            metadata["datetime"] = f"{year}{month_num}{day}T{hour}{minute}{second}"
-
-        # Other metadata fields
-        fields_to_extract = {
-            "Magnification": r"Magnification:\s*([\d\.]+)",
-            "Exposure Time [ms]": r"Exposure Time \[ms\]:\s*([\d\.]+)",
-            "Gain [dB]": r"Gain \[dB\]:\s*([\d\.]+)",
-            "Camera Constant [mm]": r"Camera Constant \[mm\]:\s*([\d\.]+)",
-            "Estimated Scan Time [min]": r"Estimated Scan Time \[min\]:\s*([\d\.]+)"
+        # --- Detailed Metadata Parsing ---
+        patterns = {
+            "camera_name": r"Name:\s*(\S+)",
+            "pixel_pitch_um": r"Pixel Pitch \[um\]:\s*([\d.]+)",
+            "size_px_height": r"Height \[px\]:\s*(\d+)",
+            "size_px_width": r"Width \[px\]:\s*(\d+)",
+            "lens": r"Lens:\s*(.+)",
+            "f_number": r"F-Number:\s*([\d.]+)",
+            "depth_of_field_mm": r"Depth of Field \[mm\]:\s*([\d.]+)",
+            "magnification": r"Magnification:\s*([\d.]+)",
+            "working_distance_mm": r"Working Distance \[mm\]:\s*([\d.]+)",
+            "camera_constant_mm": r"Camera Constant \[mm\]:\s*([\d.]+)",
+            "camera_constant_per_f_px": r"Camera Constant/f \[px\]:\s*([\d.]+)",
+            "object_pixel_pitch_um": r"Object Pixel Pitch \[um\]:\s*([\d.]+)",
+            "field_size_height_mm": r"Field Size.*?Height \[mm\]:\s*([\d.]+)",
+            "field_size_width_mm": r"Field Size.*?Width \[mm\]:\s*([\d.]+)",
+            "num_stack_images": r"Num Stack Images:\s*(\d+)",
+            "range_mm": r"Range \[mm\]:\s*([\d.]+)",
+            "step_size": r"Step Size:\s*(\w+)",
+            "velocity_mm_s": r"Velocity \[mm/s\]:\s*([\d.]+)",
+            "backlight_percent": r"Backlight \[%\]:\s*(\d+)",
+            "exposure_time_ms": r"Exposure Time \[ms\]:\s*([\d.]+)",
+            "frontlight_percent": r"Frontlight \[%\]:\s*(\d+)",
+            "gain_db": r"Gain \[dB\]:\s*(\d+)",
+            "image_enhancement": r"Image Enhancement:\s*(\w+)",
+            "pose_programs": r"Pose Programms:\s*(.+?)\s*Δ =",
+            "azimuth_release_time_s": r"Azimuth Release Time \[s\]:\s*([\d.]+)",
+            "elevation_release_time_s": r"Elevation Release Time \[s\]:\s*([\d.]+)",
+            "estimated_scan_time_min": r"Estimated Scan Time \[min\]:\s*([\d.]+)",
+            "num_images": r"Num Images:\s*(\d+)",
+            "required_memory_gb": r"Required Memory \[GB\]:\s*([\d.]+)",
+            "end_time": r"End Time:\s*(\d{2}:\d{2}:\d{2})",
+            "duration_min": r"Duration \[min\]:\s*([\d.]+)"
         }
 
-        for field_name, pattern in fields_to_extract.items():
-            match = re.search(pattern, text)
+        for key, pattern in patterns.items():
+            match = re.search(pattern, text, re.DOTALL)
             if match:
-                key = field_name.lower().replace(" ", "_").replace("[", "").replace("]", "").replace("/", "_")
-                metadata[key] = match.group(1)
+                val = match.group(1).strip()
+                metadata[key] = val
 
     except Exception as e:
         print(f"Warning: Failed reading {pdf_path}: {e}")
+        metadata["error"] = str(e)
 
     return metadata
 
@@ -169,8 +191,8 @@ def archive_scan(pdf_path, archive_base, uid, species):
             species = "Unknown_Species"
 
         # Construct Archive Path
-        # Format: Coll_u_{uid}__{dt}__{species}__D3D
-        archive_dir = archive_base / f"Coll_u_{uid}__{dt}__{species}__D3D"
+        # Format: {dt}__{uid}__{species}__DISC3D
+        archive_dir = archive_base / f"{dt}__{uid}__{species}__DISC3D"
         archive_dir.mkdir(parents=True, exist_ok=True)
 
         print(f"Processing: {parent_dir.name}")
@@ -185,7 +207,7 @@ def archive_scan(pdf_path, archive_base, uid, species):
             shutil.copy(campos_src, archive_dir / f"CamPos__{dt}__{uid}__{species}.txt")
 
         # 3. Copy 3D Model Files (mtl, obj, png, psx, xml)
-        model_exts = ['.mtl', '.obj', '.png', '.psx', '.xml', '.psd', '.psb']
+        model_exts = ['.mtl', '.obj', '.png', '.psx', '.xml', '.psz', '.glb']
         for file in parent_dir.iterdir():
             if file.is_file() and file.suffix.lower() in model_exts:
                 # Skip the label jpg for now as per request to not depend on labels,
@@ -212,7 +234,7 @@ def archive_scan(pdf_path, archive_base, uid, species):
         # 5. Copy EDOF folder
         edof_src = parent_dir / "edof"
         if edof_src.exists() and edof_src.is_dir():
-            edof_dest = archive_dir / f"edof__{dt}__{uid}__{species}"
+            edof_dest = archive_dir / f"edof__{uid}"
             shutil.copytree(edof_src, edof_dest, dirs_exist_ok=True)
 
         # 6. NOTE: Agisoft .files folders are NOT copied to save space.
